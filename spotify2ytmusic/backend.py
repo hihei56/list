@@ -17,19 +17,52 @@ SongInfo = namedtuple("SongInfo", ["title", "artist", "album"])
 
 def get_ytmusic() -> YTMusic:
     """
-    @@@
+    Get a YTMusic instance.
+    oauth.json (OAuth認証) と browser.json (ブラウザ認証) の両方に対応。
+    ytmusicapi 1.x: oauth.jsonにトークンのみ、client_id/secretはcredentials.jsonで管理。
     """
-    if not os.path.exists("oauth.json"):
-        print("ERROR: No file 'oauth.json' exists in the current directory.")
-        print("       Have you logged in to YTMusic?  Run 'ytmusicapi oauth' to login")
+    auth_file = None
+    if os.path.exists("oauth.json"):
+        auth_file = "oauth.json"
+    elif os.path.exists("browser.json"):
+        auth_file = "browser.json"
+    else:
+        print("ERROR: 認証ファイルが見つかりません。")
+        print("       GUIの Login to YT Music タブでログインしてください。")
         sys.exit(1)
 
     try:
-        return YTMusic("oauth.json")
+        if auth_file == "oauth.json":
+            # credentials.json から client_id/secret を読む
+            oauth_credentials = None
+            if os.path.exists("credentials.json"):
+                with open("credentials.json", "r") as f:
+                    creds = json.load(f)
+                try:
+                    from ytmusicapi import OAuthCredentials
+                    oauth_credentials = OAuthCredentials(
+                        client_id=creds["client_id"],
+                        client_secret=creds["client_secret"],
+                    )
+                except Exception:
+                    pass
+
+            if oauth_credentials:
+                yt = YTMusic(auth=auth_file, oauth_credentials=oauth_credentials)
+            else:
+                yt = YTMusic(auth=auth_file)
+        else:
+            yt = YTMusic(auth_file)
+
+        print(f"YTMusic認証: {auth_file} を使用")
+        return yt
+
     except json.decoder.JSONDecodeError as e:
-        print(f"ERROR: JSON Decode error while trying start YTMusic: {e}")
-        print("       This typically means a problem with a 'oauth.json' file.")
-        print("       Have you logged in to YTMusic?  Run 'ytmusicapi oauth' to login")
+        print(f"ERROR: {auth_file} の読み込みに失敗しました: {e}")
+        print("       再度ログインしてください。")
+        sys.exit(1)
+    except Exception as e:
+        print(f"ERROR: YTMusic認証に失敗しました: {e}")
         sys.exit(1)
 
 
@@ -84,7 +117,6 @@ def load_playlists_json(filename: str = "playlists.json", encoding: str = "utf-8
 
 def create_playlist(pl_name: str, privacy_status: str = "PRIVATE") -> None:
     """Create a YTMusic playlist
-
 
     Args:
         `pl_name` (str): The name of the playlist to create. It should be different to "".
@@ -218,11 +250,17 @@ class ResearchDetails:
     suggestions: Optional[List[str]] = field(default=None)
 
 
+def _normalize(s: str) -> str:
+    """小文字化・前後の空白除去・括弧内を除去して正規化する"""
+    s = re.sub(r"[\[(].*?[])]", "", s)
+    return s.lower().strip()
+
+
 def lookup_song(
     yt: YTMusic,
     track_name: str,
     artist_name: str,
-    album_name,
+    album_name: str,
     yt_search_algo: int,
     details: Optional[ResearchDetails] = None,
 ) -> dict:
@@ -234,115 +272,130 @@ def lookup_song(
     a search of songs for the track name by the same artist and simply returns the
     first hit.
 
-    The idea is that finding the album and artist and then looking for the exact track
-    match will be more likely to be accurate than searching for the song and artist and
-    relying on the YTMusic yt_search_algorithm to figure things out, especially for short tracks
-    that might have many contradictory hits like "Survival by Yes".
-
     Args:
         `yt` (YTMusic)
         `track_name` (str): The name of the researched track
         `artist_name` (str): The name of the researched track's artist
         `album_name` (str): The name of the researched track's album
-        `yt_search_algo` (int): 0 for exact matching, 1 for extended matching (search past 1st result), 2 for approximate matching (search in videos)
-        `details` (ResearchDetails): If specified, more information about the search and the response will be populated for use by the caller.
+        `yt_search_algo` (int): 0 for exact matching, 1 for extended matching, 2 for approximate matching
+        `details` (ResearchDetails): If specified, more information about the search will be populated.
 
     Raises:
-        ValueError: If no track is found, it returns an error
+        ValueError: If no track is found
 
     Returns:
-        dict: The infos of the researched song
+        dict: The info of the researched song
     """
-    albums = yt.search(query=f"{album_name} by {artist_name}", filter="albums")
-    for album in albums[:3]:
-        # print(album)
-        # print(f"ALBUM: {album['browseId']} - {album['title']} - {album['artists'][0]['name']}")
-
-        try:
-            for track in yt.get_album(album["browseId"])["tracks"]:
-                if track["title"] == track_name:
-                    return track
-            # print(f"{track['videoId']} - {track['title']} - {track['artists'][0]['name']}")
-        except Exception as e:
-            print(f"Unable to lookup album ({e}), continuing...")
+    # まずアルバム検索で完全一致を試みる（全アルゴリズム共通）
+    try:
+        albums = yt.search(query=f"{album_name} by {artist_name}", filter="albums")
+        for album in albums[:3]:
+            try:
+                for track in yt.get_album(album["browseId"])["tracks"]:
+                    if track["title"] == track_name:
+                        return track
+            except Exception as e:
+                print(f"Unable to lookup album ({e}), continuing...")
+    except Exception as e:
+        print(f"Album search failed ({e}), falling back to song search...")
 
     query = f"{track_name} by {artist_name}"
     if details:
         details.query = query
-        details.suggestions = yt.get_search_suggestions(query=query)
+        try:
+            details.suggestions = yt.get_search_suggestions(query=query)
+        except Exception:
+            details.suggestions = []
+
     songs = yt.search(query=query, filter="songs")
+
+    if details:
+        details.songs = songs
+
+    if not songs:
+        raise ValueError(f"Did not find {track_name} by {artist_name} from {album_name}")
 
     match yt_search_algo:
         case 0:
-            if details:
-                details.songs = songs
+            # 最初のヒットをそのまま返す（最も寛容）
             return songs[0]
 
         case 1:
+            # FIX: 元コードは完全一致で厳しすぎたため、大文字小文字無視・部分一致に変更
+            norm_track = _normalize(track_name)
+            norm_artist = _normalize(artist_name)
+
             for song in songs:
-                if (
-                    song["title"] == track_name
-                    and song["artists"][0]["name"] == artist_name
-                    and song["album"]["name"] == album_name
-                ):
+                song_title = _normalize(song.get("title", ""))
+                song_artist = _normalize(song["artists"][0]["name"]) if song.get("artists") else ""
+                # タイトルと アーティストが部分一致すればOK
+                if (norm_track in song_title or song_title in norm_track) and \
+                   (norm_artist in song_artist or song_artist in norm_artist):
                     return song
-                # print(f"SONG: {song['videoId']} - {song['title']} - {song['artists'][0]['name']} - {song['album']['name']}")
+
+            # 部分一致でも見つからなければ最初のヒットを返す（algo=0と同じフォールバック）
+            print(f"WARNING: Fuzzy match failed for '{track_name}', falling back to first result")
+            return songs[0]
+
+        case 2:
+            # FIX: song.get("album") で KeyError を回避
+            norm_track = _normalize(track_name)
+            norm_artist = _normalize(artist_name)
+            norm_album = _normalize(album_name)
+
+            for song in songs:
+                song_title_norm = _normalize(song.get("title", ""))
+                song_album_data = song.get("album") or {}
+                song_album_norm = _normalize(song_album_data.get("name", "")) if song_album_data else ""
+                song_artist = _normalize(song["artists"][0]["name"]) if song.get("artists") else ""
+
+                title_match = (
+                    song_title_norm == norm_track
+                    or song_title_norm in norm_track
+                    or norm_track in song_title_norm
+                )
+                artist_match = (
+                    norm_artist in song_artist
+                    or song_artist in norm_artist
+                )
+                album_match = (
+                    song_album_norm == norm_album
+                    or norm_album in song_album_norm
+                    or song_album_norm in norm_album
+                )
+
+                if title_match and artist_match:
+                    if album_match:
+                        return song  # アルバムも一致すれば最優先
+                    # アルバム一致がなくてもタイトル+アーティストが一致すれば候補として保持
+                    # → ループ後に返す
+                    best_candidate = song
+
+            # アルバム一致なしでも候補があれば返す
+            if 'best_candidate' in dir():
+                return best_candidate
+
+            # 見つからなければビデオ検索にフォールバック
+            print("Not found in songs, searching videos")
+            try:
+                new_songs = yt.search(query=f"{track_name} by {artist_name}", filter="videos")
+                for new_song in new_songs:
+                    new_song_title = new_song.get("title", "").lower()
+                    if norm_track in new_song_title and norm_artist in new_song_title:
+                        print("Found a video")
+                        return new_song
+                    elif norm_track in new_song_title:
+                        print("Found a video (title only match)")
+                        return new_song
+            except Exception as e:
+                print(f"Video search failed: {e}")
 
             raise ValueError(
                 f"Did not find {track_name} by {artist_name} from {album_name}"
             )
 
-        case 2:
-            #  This would need to do fuzzy matching
-            for song in songs:
-                # Remove everything in brackets in the song title
-                song_title_without_brackets = re.sub(r"[\[(].*?[])]", "", song["title"])
-                if (
-                    (
-                        song_title_without_brackets == track_name
-                        and song["album"]["name"] == album_name
-                    )
-                    or (song_title_without_brackets == track_name)
-                    or (song_title_without_brackets in track_name)
-                    or (track_name in song_title_without_brackets)
-                ) and (
-                    song["artists"][0]["name"] == artist_name
-                    or artist_name in song["artists"][0]["name"]
-                ):
-                    return song
-
-            # Finds approximate match
-            # This tries to find a song anyway. Works when the song is not released as a music but a video.
-            else:
-                track_name = track_name.lower()
-                first_song_title = songs[0]["title"].lower()
-                if (
-                    track_name not in first_song_title
-                    or songs[0]["artists"][0]["name"] != artist_name
-                ):  # If the first song is not the one we are looking for
-                    print("Not found in songs, searching videos")
-                    new_songs = yt.search(
-                        query=f"{track_name} by {artist_name}", filter="videos"
-                    )  # Search videos
-
-                    # From here, we search for videos reposting the song. They often contain the name of it and the artist. Like with 'Nekfeu - Ecrire'.
-                    for new_song in new_songs:
-                        new_song_title = new_song[
-                            "title"
-                        ].lower()  # People sometimes mess up the capitalization in the title
-                        if (
-                            track_name in new_song_title
-                            and artist_name in new_song_title
-                        ) or (track_name in new_song_title):
-                            print("Found a video")
-                            return new_song
-                    else:
-                        # Basically we only get here if the song isn't present anywhere on YouTube
-                        raise ValueError(
-                            f"Did not find {track_name} by {artist_name} from {album_name}"
-                        )
-                else:
-                    return songs[0]
+        case _:
+            return songs[0]
 
 
 def copier(
@@ -355,7 +408,7 @@ def copier(
     yt: Optional[YTMusic] = None,
 ):
     """
-    @@@
+    Copies tracks from a Spotify playlist iterator to a YTMusic playlist.
     """
     if yt is None:
         yt = get_ytmusic()
@@ -392,7 +445,7 @@ def copier(
         if "artists" in dst_track and len(dst_track["artists"]) > 0:
             yt_artist_name = dst_track["artists"][0]["name"]
         print(
-            f"  Youtube: {dst_track['title']} - {yt_artist_name} - {dst_track['album'] if 'album' in dst_track else '<Unknown>'}"
+            f"  Youtube: {dst_track['title']} - {yt_artist_name} - {dst_track.get('album', {}).get('name', '<Unknown>') if isinstance(dst_track.get('album'), dict) else dst_track.get('album', '<Unknown>')}"
         )
 
         if dst_track["videoId"] in tracks_added_set:
@@ -441,7 +494,6 @@ def copy_playlist(
 ):
     """
     Copy a Spotify playlist to a YTMusic playlist
-    @@@
     """
     print("Using search algo n°: ", yt_search_algo)
     yt = get_ytmusic()
@@ -484,7 +536,7 @@ def copy_playlist(
         dry_run,
         track_sleep,
         yt_search_algo,
-        yt=yt,
+        yt=yt,  # FIX: ytインスタンスを再利用
     )
 
 
@@ -533,6 +585,7 @@ def copy_all_playlists(
             dry_run,
             track_sleep,
             yt_search_algo,
+            yt=yt,  # FIX: ytインスタンスを再利用（元コードは渡し忘れていた）
         )
         print("\nPlaylist done!\n")
 
