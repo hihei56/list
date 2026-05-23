@@ -5,6 +5,7 @@ import sys
 import os
 import time
 import re
+import subprocess
 
 from ytmusicapi import YTMusic
 from typing import Optional, Union, Iterator, Dict, List
@@ -13,6 +14,24 @@ from dataclasses import dataclass, field
 
 
 SongInfo = namedtuple("SongInfo", ["title", "artist", "album"])
+
+
+def check_and_setup_auth() -> bool:
+    """
+    認証ファイルが存在するか確認
+    存在しなければセットアップを促す
+    """
+    if os.path.exists("browser.json") or os.path.exists("oauth.json"):
+        return True
+    
+    print("\n" + "=" * 70)
+    print("⚠️  YouTube Music 認証ファイルが見つかりません")
+    print("=" * 70)
+    print("\n以下のコマンドを実行してセットアップしてください:")
+    print("\n  python spotify2ytmusic/ytmusic_setup.py\n")
+    print("または、GUI起動時に自動セットアップされます。\n")
+    
+    return False
 
 
 def get_ytmusic() -> YTMusic:
@@ -31,7 +50,8 @@ def get_ytmusic() -> YTMusic:
         auth_file = "browser.json"
     else:
         print("ERROR: 認証ファイルが見つかりません。")
-        print("       GUIの Login to YT Music タブでログインしてください。")
+        print("       以下を実行してください:")
+        print("       python spotify2ytmusic/ytmusic_setup.py")
         sys.exit(1)
 
     try:
@@ -74,7 +94,7 @@ def get_ytmusic() -> YTMusic:
             print()
             print("復旧手順:")
             print("  1. 以下のコマンドを実行してください:")
-            print("     ytmusicapi setup browser")
+            print("     python spotify2ytmusic/ytmusic_setup.py")
             print()
             print("  2. Firefoxブラウザで YouTube Music にログインしてください")
             print()
@@ -284,7 +304,7 @@ class ResearchDetails:
 
 def _normalize(s: str) -> str:
     """小文字化・前後の空白除去・括弧内を除去して正規化する"""
-    s = re.sub(r"[\[(].*?[])]", "", s)
+    s = re.sub(r"[\[(].*?[])]" , "", s)
     return s.lower().strip()
 
 
