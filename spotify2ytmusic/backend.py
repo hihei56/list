@@ -20,6 +20,9 @@ def get_ytmusic() -> YTMusic:
     Get a YTMusic instance.
     oauth.json (OAuth認証) と browser.json (ブラウザ認証) の両方に対応。
     ytmusicapi 1.x: oauth.jsonにトークンのみ、client_id/secretはcredentials.jsonで管理。
+    
+    ✅ セッション診断を追加: 初期化直後にAPIテストを実行して、
+       セッションが有効かどうかを確認する。
     """
     auth_file = None
     if os.path.exists("oauth.json"):
@@ -55,6 +58,30 @@ def get_ytmusic() -> YTMusic:
             yt = YTMusic(auth_file)
 
         print(f"YTMusic認証: {auth_file} を使用")
+        
+        # ✅ セッション診断: すぐにAPIテストして、セッションが有効か確認
+        print("セッション検証中...", end=" ")
+        try:
+            _ = yt.get_library_playlists()  # limit パラメータなし
+            print("✅ OK")
+        except Exception as e:
+            print(f"❌ NG")
+            print()
+            print("=" * 70)
+            print("🚨 YouTube Music APIセッションが無効です")
+            print("=" * 70)
+            print(f"エラー内容: {e}")
+            print()
+            print("復旧手順:")
+            print("  1. 以下のコマンドを実行してください:")
+            print("     ytmusicapi setup browser")
+            print()
+            print("  2. Firefoxブラウザで YouTube Music にログインしてください")
+            print()
+            print("  3. 再度このプログラムを実行してください")
+            print("=" * 70)
+            sys.exit(1)
+        
         return yt
 
     except json.decoder.JSONDecodeError as e:
@@ -219,7 +246,12 @@ def get_playlist_id_by_name(yt: YTMusic, title: str) -> Optional[str]:
     #  ytmusicapi seems to run into some situations where it gives a Traceback on listing playlists
     #  https://github.com/sigma67/ytmusicapi/issues/539
     try:
-        playlists = yt.get_library_playlists(limit=5000)
+        # ✅ FIX: limit パラメータを削除（HTTP 400の原因）
+        # 元: playlists = yt.get_library_playlists(limit=5000)
+        playlists = yt.get_library_playlists()
+        
+        # ✅ 1秒待機してレート制限を回避
+        time.sleep(1.0)
     except KeyError as e:
         print("=" * 60)
         print(f"Attempting to look up playlist '{title}' failed with KeyError: {e}")
@@ -288,9 +320,13 @@ def lookup_song(
     """
     # まずアルバム検索で完全一致を試みる（全アルゴリズム共通）
     try:
+        # ✅ 1秒待機してレート制限を回避
+        time.sleep(1.0)
         albums = yt.search(query=f"{album_name} by {artist_name}", filter="albums")
         for album in albums[:3]:
             try:
+                # ✅ 1秒待機
+                time.sleep(1.0)
                 for track in yt.get_album(album["browseId"])["tracks"]:
                     if track["title"] == track_name:
                         return track
@@ -303,10 +339,14 @@ def lookup_song(
     if details:
         details.query = query
         try:
+            # ✅ 1秒待機
+            time.sleep(1.0)
             details.suggestions = yt.get_search_suggestions(query=query)
         except Exception:
             details.suggestions = []
 
+    # ✅ 1秒待機してレート制限を回避
+    time.sleep(1.0)
     songs = yt.search(query=query, filter="songs")
 
     if details:
@@ -378,6 +418,8 @@ def lookup_song(
             # 見つからなければビデオ検索にフォールバック
             print("Not found in songs, searching videos")
             try:
+                # ✅ 1秒待機
+                time.sleep(1.0)
                 new_songs = yt.search(query=f"{track_name} by {artist_name}", filter="videos")
                 for new_song in new_songs:
                     new_song_title = new_song.get("title", "").lower()
